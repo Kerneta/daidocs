@@ -74,7 +74,12 @@ function restoreAll() {
   let restored = 0, removed = 0;
   for (const fp of paths) {
     const bak = fp + '.daidocs-bak';
-    if (fs.existsSync(bak)) {
+    if (fs.existsSync(bak) && path.basename(fp) === 'claude_desktop_config.json' && fs.existsSync(fp)) {
+      if (!restoreDesktopConfig(fp, bak)) { log(`left ${fp} alone (could not be read as JSON; the original is at ${bak})`); continue; }
+      fs.unlinkSync(bak);
+      log(`restored the daidocs-mcp entry in ${fp}`);
+      restored++;
+    } else if (fs.existsSync(bak)) {
       fs.copyFileSync(bak, fp);
       fs.unlinkSync(bak);
       log(`restored ${fp}`);
@@ -116,17 +121,67 @@ function desktopConfigPath() {
   return path.join(os.homedir(), '.config', 'Claude', 'claude_desktop_config.json');
 }
 
-function setupDesktop() {
-  const fp = desktopConfigPath();
-  if (!fs.existsSync(path.dirname(fp))) { log('Claude Desktop not detected (no config dir), skipped'); return false; }
-  backup(fp);
-  const cfg = readJson(fp);
-  cfg.mcpServers = cfg.mcpServers || {};
-  cfg.mcpServers['daidocs-mcp'] = { command: NODE, args: [SERVER] };
-  fs.mkdirSync(path.dirname(fp), { recursive: true });
-  fs.writeFileSync(fp, JSON.stringify(cfg, null, 2));
-  log(`Claude Desktop: daidocs-mcp registered (${fp}). Restart Desktop to load`);
+// Every config a Claude Desktop on this machine may read. The Windows Store build keeps its data
+// under %LOCALAPPDATA%\Claude-Data\claude_<id>, not Roaming, so writing only the Roaming file
+// left the app on whatever old server its real config named. Only folders that exist are
+// returned; none means Desktop was not detected.
+function desktopConfigPaths() {
+  const name = 'claude_desktop_config.json';
+  const out = [];
+  if (process.platform === 'win32') {
+    const root = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Claude-Data');
+    try {
+      for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+        if (d.isDirectory() && /^claude_/i.test(d.name)) out.push(path.join(root, d.name, name));
+      }
+    } catch { /* not a Store build */ }
+  }
+  const classic = desktopConfigPath();
+  if (fs.existsSync(path.dirname(classic))) out.push(classic);
+  return out;
+}
+
+// The desktop config also holds the app's own settings, so unlike readJson this never turns an
+// unreadable file into {}: writing that back would erase them. Missing or empty is {}, and
+// anything that does not parse to an object is null, meaning leave it alone.
+function readDesktopConfig(fp) {
+  if (!fs.existsSync(fp)) return {};
+  try {
+    const text = fs.readFileSync(fp, 'utf8').replace(/^\uFEFF/, '');
+    if (!text.trim()) return {};
+    const j = JSON.parse(text);
+    return j && typeof j === 'object' && !Array.isArray(j) ? j : null;
+  } catch { return null; }
+}
+
+// Undo only our entry. The app keeps writing its settings to this file, so copying the whole
+// backup over it would roll those back to the day setup ran.
+function restoreDesktopConfig(fp, bak) {
+  const now = readDesktopConfig(fp), was = readDesktopConfig(bak);
+  if (!now || !was) return false;
+  const old = (was.mcpServers || {})['daidocs-mcp'];
+  now.mcpServers = now.mcpServers || {};
+  if (old) now.mcpServers['daidocs-mcp'] = old; else delete now.mcpServers['daidocs-mcp'];
+  if (!was.mcpServers && !Object.keys(now.mcpServers).length) delete now.mcpServers;
+  fs.writeFileSync(fp, JSON.stringify(now, null, 2));
   return true;
+}
+
+function setupDesktop() {
+  const paths = desktopConfigPaths();
+  if (!paths.length) { log('Claude Desktop not detected (no config dir), skipped'); return false; }
+  let done = 0;
+  for (const fp of paths) {
+    const cfg = readDesktopConfig(fp);
+    if (!cfg) { log(`Claude Desktop: ${fp} could not be read as JSON, left unchanged`); continue; }
+    backup(fp);
+    cfg.mcpServers = cfg.mcpServers || {};
+    cfg.mcpServers['daidocs-mcp'] = { command: NODE, args: [SERVER] };
+    fs.writeFileSync(fp, JSON.stringify(cfg, null, 2));
+    log(`Claude Desktop: daidocs-mcp registered (${fp}). Quit and reopen Desktop to load`);
+    done++;
+  }
+  return done > 0;
 }
 
 // Register the MCP server for EVERY project (user-scope config). The hooks are global and
@@ -795,9 +850,9 @@ function printStatus() {
   // reported those hooks off when they were on.
   const HOOK_SCRIPTS = ['session_context.mjs', 'session_autosave.mjs', 'session_archiver.mjs', 'daidocs'];
   const hookOn = ev => { const j = JSON.stringify((claudeSettings.hooks || {})[ev] || []); return HOOK_SCRIPTS.some(s => j.includes(s)); };
-  const desktopCfg = readJson(desktopConfigPath());
+  const desktopCfgs = desktopConfigPaths().map(fp => readDesktopConfig(fp) || {});
   const rows = [
-    ['Claude Desktop', !!(desktopCfg.mcpServers || {})['daidocs-mcp'], 'node setup.js --desktop'],
+    ['Claude Desktop', desktopCfgs.length > 0 && desktopCfgs.every(c => !!(c.mcpServers || {})['daidocs-mcp']), 'node setup.js --desktop'],
     ['Session start: load the index', hookOn('SessionStart'), 'node setup.js --context'],
     ['Save as you work, every 4,000 tokens', hookOn('Stop'), 'node setup.js --autosave'],
     ['Save again when a session ends', hookOn('SessionEnd'), 'node setup.js --hook'],
@@ -874,7 +929,8 @@ function printDryRun() {
   L.push('Nothing below is written. Every file is backed up first and restorable with: node setup.js --restore');
   L.push('');
   L.push('Claude Desktop:');
-  L.push(`  ${desktopConfigPath()}   (daidocs-mcp server)`);
+  const desktopPaths = desktopConfigPaths();
+  for (const fp of desktopPaths.length ? desktopPaths : [desktopConfigPath()]) L.push(`  ${fp}   (daidocs-mcp server)`);
   L.push('Claude Code, user scope (every folder on this machine):');
   L.push(`  ${path.join(home, '.claude', 'settings.json')}   (SessionStart, Stop and autosave hooks)`);
   L.push(`  ${path.join(home, '.claude.json')}   (daidocs-mcp server registration)`);

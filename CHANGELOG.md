@@ -7,6 +7,21 @@ Scores below are LongMemEval-S, 500 questions, GPT-4o answering, scored by the b
 authors' own `evaluate_qa.py` with judge snapshot `gpt-4o-2024-08-06`. Numbers measured on
 other scales are marked as such and are not comparable.
 
+## [Unreleased]
+
+### Fixed
+
+- **Recall from the Claude desktop app reads the project's store.** The desktop app can run
+  one memory server for every session, started in a system folder with nothing to say which
+  project is asking, so recall fell back to the general store. The session-start hook now
+  prints the session id, and `recall_memory`, `list_memories`, `read_memory`,
+  `declare_project` and `brief_parent` accept it as `session`, as `save_memory` already did.
+- **Setup finds the Windows Store build of Claude Desktop.** Its config lives under
+  `%LOCALAPPDATA%\Claude-Data`, not Roaming, so setup reported success while the app kept
+  running its old server. Setup, `--status` and `--dry-run` now cover both.
+- **Setup never overwrites a desktop config it cannot parse, and `--restore` puts back only
+  the `daidocs-mcp` entry there,** so settings the app saved since are kept.
+
 ## [5.1.1] - 2026-10-06
 
 **Code memory joins documents and history, and the version unifies on 5.1.1.** DaiDocs
