@@ -6,7 +6,7 @@ allowed-tools: mcp__daidocs-mcp__recall_memory, mcp__daidocs-mcp__read_memory
 
 Answer this question from the user's DaiDocs memory store: "$ARGUMENTS"
 
-1. Call `recall_memory` with that question, as specifically phrased as the user put it.
+1. Call `recall_memory` with that question, as specifically phrased as the user put it. If DaiDocs printed this session's id at session start, pass it as `session`, here and on `read_memory`.
 2. Answer only from what it returns. Do not invent anything; every claim must trace to retrieved material.
 3. Classify the question first and answer in that style:
    - Lookup (a single fact): just the short answer, no preamble. If it asks what was said, quote verbatim. This is the only type allowed to answer "There is no information about that."

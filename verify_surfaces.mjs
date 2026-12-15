@@ -670,6 +670,61 @@ if (wanted('autosave')) {
     });
     ok('with cwd=$HOME the MCP store still resolves to the project store, not the shared one',
       nrm(storeOut) === nrm(path.join(projA, '.daidocs', 'store')), storeOut);
+
+    // One server the desktop app shares between sessions: cwd is a system folder and neither
+    // variable is set, so only the session id passed with the call can say which project it is.
+    const row = (id, title) => JSON.stringify({ id, path: id + '.dai', type: 'chat', title, date: '2026-01-02', summary: title, topics: [], entities: [], tags: [] }) + '\n';
+    const seed = (dir, id, title) => {
+      fs.mkdirSync(path.join(dir, '_index'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '_index', 'manifest.jsonl'), row(id, title));
+      fs.writeFileSync(path.join(dir, id + '.dai'), `---\nid: "${id}"\ntitle: "${title}"\n---\n\n# Understanding\n\`\`\`json\n{"summary":"${title}"}\n\`\`\`\n\n# Content\n\n## [seg 1/1]\n\n${title}\n`);
+    };
+    // its own registry, so these stores never show up in the rest of the suite
+    const deskEnv = { ...base, DAIDOCS_STORE: '', DAIDOCS_REGISTRY: path.join(hHome, 'desk-stores.json') };
+    // and its own project: projA is already in the suite's registry, which later tests read
+    const projD = path.join(TMP, 'mcp-projD'); fs.mkdirSync(path.join(projD, '.daidocs'), { recursive: true });
+    fs.writeFileSync(path.join(projD, '.daidocs', 'config.json'), JSON.stringify({ type: 'normal', store: '.daidocs/store', reads: ['self'] }));
+    const storeA = path.join(projD, '.daidocs', 'store'), general = path.join(hHome, 'DaiDocs');
+    seed(storeA, 'chat_20260102_aaaaaaaa', 'the project launch code is heron');
+    seed(general, 'chat_20260102_bbbbbbbb', 'the general launch code is magpie');
+    const SID = 'deskapp1-2222-3333-4444-555555555555', CC = ('cc_' + SID).slice(0, 27);
+    const hookOut = await new Promise(res => {
+      const p = spawn(process.execPath, [path.join(here, 'session_context.mjs')], { cwd: hHome, env: { ...deskEnv, DAIDOCS_NO_UPDATE_CHECK: '1' } });
+      let o = ''; p.stdout.on('data', d => o += d); p.on('close', () => res(o));
+      p.stdin.end(JSON.stringify({ session_id: SID, cwd: projD, source: 'startup' }));
+    });
+    ok('the session-start hook prints the id to pass to the memory tools', hookOut.includes(`session: \\"${CC}\\"`), hookOut.slice(0, 200));
+    const desk = (name, args) => new Promise(res => {
+      const p = spawn(process.execPath, [path.join(here, 'mcp_server.mjs')], { cwd: projC, env: deskEnv });
+      let b = ''; const t = setTimeout(() => { p.kill(); res('timeout'); }, 30000);
+      p.stdout.on('data', d => { b += d; for (const l of b.split('\n')) { let j = null; try { j = JSON.parse(l); } catch { continue; } if (j.id === 2) { clearTimeout(t); p.kill(); res(JSON.stringify(j.result || j.error)); return; } } });
+      const w = o => p.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...o }) + '\n');
+      w({ id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 't', version: '0' } } });
+      w({ method: 'notifications/initialized' });
+      w({ id: 2, method: 'tools/call', params: { name, arguments: args } });
+    });
+    const q = { question: 'what is the launch code' };
+    const withId = await desk('recall_memory', { ...q, session: CC });
+    ok('a shared desktop server recalls from the project when given the session id', /heron/.test(withId) && !/magpie/.test(withId), withId.slice(0, 160));
+    ok('the full Claude Code id works as well as the cc_ form', /heron/.test(await desk('recall_memory', { ...q, session: SID })));
+    const noId = await desk('recall_memory', q);
+    ok('without an id it still reads the general store', /magpie/.test(noId) && !/heron/.test(noId), noId.slice(0, 160));
+    const badId = await desk('recall_memory', { ...q, session: 'cc_never-recorded' });
+    ok('an unknown id falls back rather than failing', /magpie/.test(badId) && !/heron/.test(badId), badId.slice(0, 160));
+    ok('list_memories follows the session id', /aaaaaaaa/.test(await desk('list_memories', { session: CC })));
+    ok('read_memory follows the session id', /heron/.test(await desk('read_memory', { id: 'chat_20260102_aaaaaaaa', session: CC })));
+    fs.mkdirSync(path.join(storeA, '_raw'), { recursive: true });
+    const said = '[USER]: the kestrel decision is final';
+    fs.writeFileSync(path.join(storeA, '_raw', CC + '.txt'), said);
+    fs.writeFileSync(path.join(storeA, '_raw', CC + '.meta.json'), JSON.stringify({ len: said.length, savedLen: 0 }));
+    fs.mkdirSync(path.join(storeA, '_unconverted'), { recursive: true });
+    fs.writeFileSync(path.join(storeA, '_unconverted', CC + '.txt'), said);
+    const saved = await desk('save_memory', { title: 'kestrel', session: CC, understanding: { summary: 'kestrel decision', facts: [], topics: ['kestrel'] } });
+    const daiWith = dir => fs.readdirSync(dir).filter(f => f.endsWith('.dai') && /kestrel decision is final/.test(fs.readFileSync(path.join(dir, f), 'utf8'))).length;
+    ok('a save through a shared desktop server lands in the project, with its text', daiWith(storeA) === 1 && daiWith(general) === 0, saved.slice(0, 200));
+    fs.mkdirSync(path.join(projD, 'part'), { recursive: true });
+    const decl = await desk('declare_project', { dir: 'part', type: 'normal', session: CC });
+    ok('declare_project resolves a relative folder from the session, not the server', fs.existsSync(path.join(projD, 'part', '.daidocs', 'config.json')) && !fs.existsSync(path.join(projC, 'part')), decl.slice(0, 160));
   }
 
   // The folder question, enforced by the Stop hook. In an askable folder the
@@ -2867,6 +2922,41 @@ if (wanted('version')) {
   ok('--restore takes back the DAIDOCS_OBSERVER it wrote (S2)',
     /environment:[^\n]*DAIDOCS_OBSERVER/i.test(restoredRun.out),
     (restoredRun.out.match(/[^\n]*DAIDOCS_OBSERVER[^\n]*/) || [''])[0]);
+
+  // The Windows Store build of Claude Desktop reads its config from LOCALAPPDATA\Claude-Data, not
+  // Roaming. That file also holds the app's own settings, which setup and --restore must keep.
+  if (process.platform === 'win32') {
+    const mk = n => {
+      const home = path.join(TMP, n), local = path.join(home, 'AppData', 'Local'), roam = path.join(home, 'AppData', 'Roaming');
+      const store = path.join(local, 'Claude-Data', 'claude_test', 'claude_desktop_config.json');
+      const classic = path.join(roam, 'Claude', 'claude_desktop_config.json');
+      for (const f of [store, classic, path.join(home, 'work', 'x')]) fs.mkdirSync(path.dirname(f), { recursive: true });
+      const env = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: roam, LOCALAPPDATA: local,
+        DAIDOCS_NO_PERSIST: '1', DAIDOCS_STORE: path.join(home, 'DaiDocs'), DAIDOCS_OBSERVER: '' };
+      const run = args => new Promise(res => {
+        const p = spawn(process.execPath, [path.join(here, 'setup.js'), ...args], { cwd: path.join(home, 'work'), env });
+        let out = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d);
+        p.stdin.end(''); p.on('close', () => res(out));
+      });
+      return { store, classic, run };
+    };
+    const rj = f => JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, ''));
+    const serverOf = f => ((rj(f).mcpServers || {})['daidocs-mcp'] || { args: [] }).args[0];
+    const a = mk('desk-store');
+    fs.writeFileSync(a.store, '\uFEFF' + JSON.stringify({ theme: 'dark', mcpServers: { other: { command: 'x' }, 'daidocs-mcp': { command: 'node', args: ['OLD'] } } }));
+    ok('--dry-run names the Store build config', (await a.run(['--dry-run'])).includes(a.store));
+    const aOut = await a.run(['--desktop']);
+    ok('setup --desktop updates the Store build config and the classic one',
+      serverOf(a.store) === path.join(here, 'mcp_server.mjs') && serverOf(a.classic) === path.join(here, 'mcp_server.mjs'), aOut.slice(-200));
+    ok("and keeps the app's settings and other servers", rj(a.store).theme === 'dark' && !!rj(a.store).mcpServers.other);
+    const later = rj(a.store); later.theme = 'light'; fs.writeFileSync(a.store, JSON.stringify(later));
+    await a.run(['--restore']);
+    ok('--restore puts the old server entry back but keeps later app settings', serverOf(a.store) === 'OLD' && rj(a.store).theme === 'light');
+    const b = mk('desk-broken');
+    fs.writeFileSync(b.store, '{ "theme": "dark", ');
+    const bOut = await b.run(['--desktop']);
+    ok('a config that does not parse is left exactly as it was', fs.readFileSync(b.store, 'utf8') === '{ "theme": "dark", ' && /left unchanged/.test(bOut), bOut.slice(-200));
+  }
 
   // A8/A9/H1: --dry-run prints every file a full install would touch and changes nothing. A fresh
   // home proves the "touches nothing" claim (silentRun above already wrote into its own home).

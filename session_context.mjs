@@ -15,7 +15,7 @@ import { createRequire } from 'module';
 const { projectName } = createRequire(import.meta.url)('./lib/convert');
 const S = createRequire(import.meta.url)('./lib/stores');
 const { subscriptionMode } = createRequire(import.meta.url)('./lib/host');
-const { unconvertedFor, pendingFor, autoDeclare, folderNotice, recordSessionCwd } = createRequire(import.meta.url)('./lib/session_marks');
+const { unconvertedFor, pendingFor, autoDeclare, folderNotice, recordSessionCwd, cleanId } = createRequire(import.meta.url)('./lib/session_marks');
 const { VERSION } = createRequire(import.meta.url)('./lib/version');
 const { updateAvailableLine } = createRequire(import.meta.url)('./lib/update_check');
 let STORE_DIR = S.SHARED_STORE();
@@ -168,6 +168,12 @@ let DECLARED = null;
 // clear) keep the full injection, so a new session still opens exactly where the
 // last one left off.
 let RESUMING = false;
+// A server the desktop app shares between sessions cannot tell which project is asking unless
+// the call says so, so the session is told its own id and to pass it.
+let SESSION = null;
+function sessionLine() {
+  return SESSION ? `This session's id is ${SESSION}. Pass session: "${SESSION}" on every daidocs-mcp call that accepts it, so this project's store is the one used.` : '';
+}
 function declareLine() {
   return DECLARED ? 'FOR YOUR FIRST REPLY: ' + folderNotice(DECLARED.storeDir) : '';
 }
@@ -179,6 +185,7 @@ function build(project) {
   if (!all.length) {
     const ask = declareLine();
     const parts = [ask, ask ? '' : backlogLine()].filter(Boolean);
+    if (SESSION && (parts.length || unconvertedSection())) parts.push(sessionLine());
     const unconv = unconvertedSection();
     return (parts.length || unconv) ? `# DaiDocs memory index\n\nNo memories are indexed yet.\n\n${parts.join('\n\n')}${unconv}` : '';
   }
@@ -202,6 +209,7 @@ function build(project) {
     head,
     'This is zoom 1: ids, dates and summaries only. Do not ask the user about anything listed here as though it were new.',
     'To go deeper, call recall_memory(question) for assembled context, or read_memory(id) for one file in full. Never read a whole .dai yourself.',
+    ...(SESSION ? [sessionLine()] : []),
     '',
   ];
   for (const e of shown) {
@@ -227,6 +235,7 @@ async function main() {
   if (process.env.DAIDOCS_DISABLE) return;
   let j = {};
   try { j = JSON.parse(await readStdin()) || {}; } catch { j = {}; }
+  SESSION = j.session_id ? cleanId(j.session_id) : null;
   RESUMING = j.source === 'resume' || j.source === 'compact';
   const project = projectName(j.cwd);
   // Before anything is read: an undeclared folder becomes a project now, so

@@ -28,7 +28,7 @@ const { attribute } = require('./lib/convert');
 const { resolveObserver, subscriptionMode } = require('./lib/host');
 const { needsKey } = require('./lib/observers');
 const S = require('./lib/stores');
-const { markSaved, unconvertedFor, cleanId, UNCONVERTED, resolveProjectDir } = require('./lib/session_marks');
+const { markSaved, unconvertedFor, cleanId, UNCONVERTED, resolveProjectDir, projectDirFor } = require('./lib/session_marks');
 const { capRecallContext } = require('./lib/recall_cap');
 const { appendIndex } = require('./lib/lock');
 const Reg = require('./lib/registry');
@@ -41,8 +41,12 @@ const Reg = require('./lib/registry');
 // capture into the project store, splitting save from recall. resolveProjectDir() takes
 // CLAUDE_PROJECT_DIR, then the cwd the SessionStart hook recorded for this CLAUDE_CODE_SESSION_ID,
 // then process.cwd(), so this server resolves the SAME store the hooks did.
-function currentStore() {
-  const r = S.resolveStore(resolveProjectDir());
+//
+// A server the desktop app shares between sessions has none of those, so a call may also carry
+// the session id the SessionStart hook printed, and that session's recorded folder wins.
+const SESSION_ARG = 'The current Claude Code session id, as printed by DaiDocs at session start ("cc_..."). Pass it whenever you have it: it selects this project\'s store even when one server is shared by several sessions.';
+function currentStore(session) {
+  const r = S.resolveStore(projectDirFor(session));
   for (const d of ['_index', '_raw']) fs.mkdirSync(path.join(r.storeDir, d), { recursive: true });
   return r;
 }
@@ -220,9 +224,10 @@ server.tool(
     scope: z.string().optional().describe('"project" (the default) = this folder\'s own store; "all" or "wider" = also every store this folder is allowed to read, its parts, a connected folder, the main project, asking once about any that need permission; or a collection/project name, e.g. "personal". When the user says to look in the main project too, use "all".'),
     allow: z.array(z.string()).optional().describe('Stores the user has just agreed may be read from here, by the label the permission question used. Recorded once, then never asked again for this folder.'),
     refuse: z.array(z.string()).optional().describe('Stores the user has just refused, by label. Recorded the same way.'),
+    session: z.string().optional().describe(SESSION_ARG),
   },
-  async ({ question, scope, allow, refuse }) => {
-    const here = currentStore();
+  async ({ question, scope, allow, refuse, session }) => {
+    const here = currentStore(session);
     const candidates = S.readCandidates(here);
     // Parent auto-offer: even when this project does not declare reads:["parent"], a declared,
     // externally-readable parent project above it is offered as a candidate (so recall can suggest
@@ -334,7 +339,7 @@ server.tool(
     // there instead of making the caller retransmit the whole conversation. Resolve the
     // session's own store first (the one that holds its raw), wherever this server runs.
     // An explicit content argument overrides, for a note or a synthesized save.
-    let here = currentStore();
+    let here = currentStore(session);
     if (session && here.source !== 'DAIDOCS_STORE') {
       const owner = storeForSession(session, here);
       if (owner) { here = owner; for (const d of ['_index', '_raw']) fs.mkdirSync(path.join(here.storeDir, d), { recursive: true }); }
@@ -448,9 +453,9 @@ server.tool(
 server.tool(
   'list_memories',
   'List what is in the user\'s .dai memory store (id, date, title, one-line summary per stored item).',
-  {},
-  async () => {
-    const here = currentStore();
+  { session: z.string().optional().describe(SESSION_ARG) },
+  async ({ session }) => {
+    const here = currentStore(session);
     const entries = manifestEntries(loadStore(here.storeDir));
     if (!entries.length) return { content: [{ type: 'text', text: 'The memory store is empty.' + (unconvertedBlock([here], false) || backlogNote([here])) }] };
     // Ordered by when the conversation happened, not when it was converted: the append-only
@@ -466,9 +471,9 @@ server.tool(
 server.tool(
   'read_memory',
   'Read one stored memory file in full (verbatim segments included) by its id from list_memories.',
-  { id: z.string() },
-  async ({ id }) => {
-    const here = currentStore();
+  { id: z.string(), session: z.string().optional().describe(SESSION_ARG) },
+  async ({ id, session }) => {
+    const here = currentStore(session);
     const fp = path.join(here.storeDir, id.replace(/[^\w-]/g, '_') + '.dai');
     if (!fs.existsSync(fp)) return { content: [{ type: 'text', text: `No memory file ${id}.dai in the store.` }], isError: true };
     return { content: [{ type: 'text', text: fs.readFileSync(fp, 'utf8').slice(0, 50000) }] };
@@ -485,9 +490,10 @@ server.tool(
   {
     summary: z.string().describe('The text to record in the parent store. A few sentences at most, written for someone who cannot see this project. Say what changed and when, not how.'),
     date: z.string().optional().describe('ISO date YYYY-MM-DD (default: today)'),
+    session: z.string().optional().describe(SESSION_ARG),
   },
-  async ({ summary, date }) => {
-    const here = currentStore();
+  async ({ summary, date, session }) => {
+    const here = currentStore(session);
     if (!here.config) return { content: [{ type: 'text', text: 'brief_parent: this session is not inside a declared project, so there is no parent to brief. Declare the project first with setup.js --project <dir> --project-type <type>.' }], isError: true };
     const up = S.parentProject(here.config);
     if (!up) return { content: [{ type: 'text', text: `brief_parent: ${here.label} has no parent project above it. Nothing to brief.` }], isError: true };
@@ -534,9 +540,11 @@ server.tool(
     store: z.string().optional().describe('Where the memories live. Pass "general" to record that this folder keeps its memory in the shared store: nothing is declared, and the session-start question is not asked again for it. Otherwise the default ".daidocs/store" inside the project. An absolute path keeps the project folder clean, at the cost of the memory no longer travelling with it.'),
     label: z.string().optional().describe('Name shown whenever this store\'s material is used. Defaults to the folder name.'),
     reads: z.array(z.string()).optional().describe('What this folder may read besides itself: "self", "parent" (the project in the folder above), "children" (every declared part one level down), "all" (the general store), or a path. Use ["self", "children"] when the user says the project has parts or wants one folder per part; ["self", "parent"] when a part should be able to read the main project. Calling again on a declared folder updates this and keeps everything else.'),
+    session: z.string().optional().describe(SESSION_ARG),
   },
-  async ({ type, dir, store: storePath, label, reads }) => {
-    const target = dir ? path.resolve(resolveProjectDir(), dir) : resolveProjectDir();
+  async ({ type, dir, store: storePath, label, reads, session }) => {
+    const base = projectDirFor(session);
+    const target = dir ? path.resolve(base, dir) : base;
     // The other answer to the session-start question. Nothing is declared;
     // the choice is recorded so the folder is not asked again.
     if (String(storePath || '').trim().toLowerCase() === 'general') {
