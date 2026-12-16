@@ -57,7 +57,9 @@ def _store_text(store):
 class InstalledKernetaTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp(prefix="kerneta-pkg-")
+        # realpath: macOS hands out /var/..., a symlink to /private/var/..., and the installed
+        # CLI reports the resolved path, so test_installed_doctor compares like with like
+        cls.tmp = os.path.realpath(tempfile.mkdtemp(prefix="kerneta-pkg-"))
         tree = os.path.join(cls.tmp, "src")
         os.makedirs(tree)
         for name in ("pyproject.toml", "README.md", "kerneta_cli.py"):
