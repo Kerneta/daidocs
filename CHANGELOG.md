@@ -21,6 +21,10 @@ other scales are marked as such and are not comparable.
   running its old server. Setup, `--status` and `--dry-run` now cover both.
 - **Setup never overwrites a desktop config it cannot parse, and `--restore` puts back only
   the `daidocs-mcp` entry there,** so settings the app saved since are kept.
+- **`Kerneta-Cai/engine/cai_extract.py` is deprecated again.** A later commit restored the old
+  AST-only extractor by accident. It builds weaker stores and nothing in the product uses it, so
+  it now exits with a pointer to `cai_ts_extract.py`. `Kerneta-Cai/BENCHMARK-REPRODUCE.md`, lost
+  in the same commit, is back too.
 
 ## [5.1.1] - 2026-10-06
 
